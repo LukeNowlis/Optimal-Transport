@@ -17,7 +17,7 @@ The project involves translating a transportation planning problem into a mathem
 * Python
 
 ## Projects 
-* `Gurobi_Elevator.py` - Design of optimal elevator patterns for real world implementation, my own model I built
+* `Gurobi_Elevator.py` - Design of optimal elevator patterns for real world implementation, my own model. GPU acceleration is on in `GPU_version.py` (these will require a valid Gurobi licence to run)
 * In the archived section- `Joint pattern and headway optimization.py` — Implantations of 'Joint Optimization of Pattern, Headway, and Fleet Size of Multiple Urban Transit Lines  
 with Perceived Headway Consideration and Passenger Flow Allocation' with my own additions and changes 
 
