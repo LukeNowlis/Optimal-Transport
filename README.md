@@ -24,7 +24,7 @@ with Perceived Headway Consideration and Passenger Flow Allocation' with my own 
 
 ## Research
 
-A detailed description of the model, assumptions, methodology, and results is available in the accompanying research paper.
+A detailed description of the elevator model, assumptions, methodology, and results is available in the accompanying research paper.
 
 [Research paper](./paper.pdf)
 
