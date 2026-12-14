@@ -8,11 +8,13 @@ import json, os
 
 print(gp.gurobi.version()) 
 
-NUMBER_OF_FLOORS=6
+NUMBER_OF_FLOORS=4
 NUMBER_OF_ELEVATORS=3
 GAP=0.1
-METHOD=0
-PC=True
+METHOD=-1 #set this to 6 if using GPU (can be -1,7)
+
+
+PC=True 
 
 #region INITALIZING NUMBERS
 #===================
@@ -207,8 +209,30 @@ cont = sum([f_alpha_num, f_beta_num, f_lambda_num, f_omega_num, f_eta_num])
 bi= sum([v_num,h_num])
 
 model = gp.Model()
-model.Params.MIPGap = GAP #Error we stop at when finding the optimal solution 
-model.Params.OutputFlag = 1 #shows output while solving 1=on 0= off
+
+#SETTING PARAMETERS
+#====================
+
+PRESOLVE = 2
+SYM = -1
+MIQCP = -1
+
+model.Params.MIPGap = GAP #Error we stop at when finding the optimal solution
+model.Params.presolve = PRESOLVE  #setting to 2 makes presolve more agressive, appears to help (-1,2)
+
+model.Params.Cuts = -1  #(-1 vs 3)
+model.Params.RLTCuts = -1 #(-1 vs 2)
+model.Params.BQPCuts = -1 #(-1 vs 0)
+model.Params.Cuts
+
+#doesn't seem to make a diffrence good or bad 
+# model.Params.MIPGapAbs = 1e-2
+model.Params.MIQCPMethod = MIQCP #(-1,1)
+
+#seems to make no diffrence but also likely would be more useful in bigger models
+model.Params.Symmetry = SYM  #(-1,2)
+
+model.Params.OutputFlag = 0 #shows output while solving 1=on 0= off
 
 binary_blocks = {'v', 'h', 'w'}
 vars_list = [None] * total_vars
@@ -558,6 +582,20 @@ model.setObjective(t, GRB.MINIMIZE)
 model.setParam('Method', METHOD) 
 # model.setParam('PDHGGPU', 1)   # GPU Acceleration
 
+
+#model tuning 
+#================
+# model.Params.TuneTimeLimit = 600
+# model.Params.TuneTrials = 1
+# model.Params.TuneResults = 1
+# model.tune()
+
+# if model.TuneResultCount > 0:
+#     model.getTuneResult(0)          # load the best parameter set into the model
+#     model.write("best_params.prm")  # save it
+# print("Tune results found:", model.TuneResultCount)
+# model.getTuneResult(0)
+
 model.optimize()
 
 opt_time = time.perf_counter() - t_opt_start
@@ -868,9 +906,6 @@ if model.Status == GRB.OPTIMAL and PC==True:
 
 
 
-
-
-
 #region CLUSTER VERSION
 if PC==False:
     RUN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs")
@@ -941,9 +976,6 @@ if PC==False:
         print(f"Saved run to runs/{run_id}.json")
 
 #endregion
-
-
-
 
 
 
