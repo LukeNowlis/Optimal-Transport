@@ -11,6 +11,10 @@ print(gp.gurobi.version())
 NUMBER_OF_FLOORS=4
 NUMBER_OF_ELEVATORS=3
 GAP=0.1
+METHOD=6 #set this to 6 if using GPU (can be -1,7)
+
+
+PC=False
 
 #region INITALIZING NUMBERS
 #===================
@@ -205,7 +209,30 @@ cont = sum([f_alpha_num, f_beta_num, f_lambda_num, f_omega_num, f_eta_num])
 bi= sum([v_num,h_num])
 
 model = gp.Model()
-model.Params.MIPGap = GAP #Error we stop at when finding the optimal solution 
+
+#SETTING PARAMETERS
+#====================
+
+PRESOLVE = 2
+SYM = -1
+MIQCP = -1
+
+model.Params.MIPGap = GAP #Error we stop at when finding the optimal solution
+model.Params.presolve = PRESOLVE  #setting to 2 makes presolve more agressive, appears to help (-1,2)
+
+model.Params.Cuts = -1  #(-1 vs 3)
+model.Params.RLTCuts = -1 #(-1 vs 2)
+model.Params.BQPCuts = -1 #(-1 vs 0)
+model.Params.Cuts
+
+#doesn't seem to make a diffrence good or bad 
+# model.Params.MIPGapAbs = 1e-2
+model.Params.MIQCPMethod = MIQCP #(-1,1)
+
+#seems to make no diffrence but also likely would be more useful in bigger models
+model.Params.Symmetry = SYM  #(-1,2)
+
+model.Params.OutputFlag = 0 #shows output while solving 1=on 0= off
 
 binary_blocks = {'v', 'h', 'w'}
 vars_list = [None] * total_vars
@@ -222,10 +249,14 @@ for name, (start, end) in idx.items():
         else:
             vars_list[c] = model.addVar(name=f"{name}_{c}", vtype="C", lb=0, ub=BOUND)
 
-#Potentially tightens bounds in this section 
+#Tighteniing bounds per variable 
+print('bound:' , BOUND)
 def cap(d):
     # largest any single flow heading to destination d can be
-    return float(min(BOUND, people_with_d[d]))
+    used=min(BOUND, people_with_d[d])
+    # print(people_with_d[d])
+    # print(used==BOUND)
+    return float(used)
 
 for d in range(s):
     for e in range(p):
@@ -239,6 +270,11 @@ for (d, i, j), pidx in pair_lookup.items():
     vars_list[col_f_eta(d, pidx)].UB = cap(d)
     for e in range(p):
         vars_list[col_f_lambda(d, e, pidx)].UB = cap(d)
+
+for o in range(s):
+    for d in range(s):
+        if o != d:
+            vars_list[col_f_omega(o, d)].UB = float(E[o][d])
 #endregion
 
 #region ADDING CONSTRIANTS
@@ -348,7 +384,7 @@ for d in range(s):
 
         model.addConstr(in_sum == out_sum)
 
-#H equations(8,9,10)
+#H equations(8,9)
 # EQ 8
 # H has to match the top floor that an elevator stops on 
 for e in range(p):
@@ -361,6 +397,9 @@ for e in range(p):
         model.addConstr(vars_list[col_h(e, T, count)] + above <= 1)
 
 # EQ 9
+# exactly one (T, count) is active per period
+for e in range(p):
+    model.addConstr(quicksum(vars_list[col_h(e, T, c)] for (T, c) in h_pair_lookup) == 1)
 #count must match number of stops
 for e in range(p):
     model.addConstr(
@@ -368,17 +407,14 @@ for e in range(p):
         == quicksum(count * vars_list[col_h(e, T, count)] for (T, count) in h_pair_lookup)
     )
 
-#EQ 10
-# exactly one (T, count) is active per period
-for e in range(p):
-    model.addConstr(quicksum(vars_list[col_h(e, T, c)] for (T, c) in h_pair_lookup) == 1)
-
-# EQ 11
+# EQ 10
 # lobby: every elevator must stop at floor 0
 for e in range(p):
     model.addConstr(vars_list[col_v(e, 0)]==1)
 
-# EQ 12
+#CODE IMPLEMENTATION CONSTRAINTS 
+
+# EQ 11
 # F_alpha/k <= n(e) < (F_alpha/k) + 1   (so n = ceil(F_alpha / k))
 for e in range(p):
     total = quicksum(vars_list[col_f_alpha(0, e, d)] for d in range(1, s))
@@ -386,7 +422,7 @@ for e in range(p):
     model.addConstr(vars_list[col_n(e)] >= n)
     model.addConstr(vars_list[col_n(e)] <= n + 1- 1e-4)
 
-# EQ 13 and 14 
+# EQ 12 
 # For each elevator and route (T, count): the W's across all n values sum to that route's h.
 # h is 1 for exactly one route (EQ 10), so exactly one W per elevator is on, and it belongs to the active route.
 for e in range(p):
@@ -395,8 +431,6 @@ for e in range(p):
             quicksum(vars_list[col_w(e, nu, T, count)] for nu in range(N))
             == vars_list[col_h(e, T, count)]
         )
-
-#EQ16
 # The n of the active W must equal the n variable.
 for e in range(p):
     model.addConstr(
@@ -406,9 +440,9 @@ for e in range(p):
                     for (T, count) in h_pair_lookup)
     )
 
-#EQ 17 
-#Don't recheck elevator options that have already been checked since elevators are identical
-# look at this more  
+#EQ 13 
+#Each possible route gets a key, each elevator in the list has to have a higher or equal key to the previous elevators key.
+# This reduces the searching space becasue two answers with the same routes in diffrent orders are now reduced to one viable answer.  
 route_key = {(T, c): T * (s + 1) + c for (T, c) in h_pair_lookup}
 for e in range(p - 1):
     model.addConstr(
@@ -416,8 +450,10 @@ for e in range(p - 1):
         >= quicksum(route_key[r] * vars_list[col_h(e + 1, *r)] for r in h_pair_lookup)
     )
 
-#EQ 18
-#constraints on f_alpha and Beta to speed up solver 
+#EQ 14
+#constraints on f_alpha and Beta to speed up solver,
+# If elevator e skips floor j nobody boards or deboards there
+# Redundant for correctness but tightens bounds and speeds up solver 
 for e in range(p):
     for d in range(s):
         for j in range(s):
@@ -486,14 +522,25 @@ def G(i,e,direction):
 
 K = CAPASITY_ELEVATOR
 
-#BOTTUM FLOOR 
+
+#BOTTUM FLOOR
+Mw = sum(cap(d) for d in range(1, s)) #starting bound for A 
 base_sum = 0
 for e in range(p):
-    n = vars_list[col_n(e)]
-    H = H_expr(e)
-    W = W_expr(e)
-    base_sum += K * W * (n - 1) / 2 # sum from 0 to n-1
-    base_sum += (F_alpha_cost(0, e, 'up') - (n - 1) * K) * W
+    A = F_alpha_cost(0, e, 'up') #boarding summed 
+    wf = {}
+    for key in W_lookup:                      # key = (nu, T, count) where nu is the ceiling divsion of F_alpha and k or in other words the number of trips the elevator makes 
+        nu = key[0]     #Since nu is the first thing in the key this gives us number of trips 
+        w = vars_list[col_w(e, *key)] #just sets our w to be what it should be 
+        ub = min(Mw, nu * CAPASITY_ELEVATOR) #this is a valid upper bound since n > A/k 
+        wf[key] = model.addVar(lb=0, ub=ub, name=f"wf_{e}_{nu}_{key[1]}_{key[2]}")
+        model.addConstr(wf[key] <= ub * w) #can only be non zero if w is non zero 
+    model.addConstr(quicksum(wf.values()) == A) #the sum has to equal A so only non zero entry must equal A 
+
+    base_sum += quicksum(
+        W_lookup[key] * wf[key]
+        - 0.5 * K * W_lookup[key] * (key[0] - 1) * vars_list[col_w(e, *key)]  #key[0] is our N here, this is so nice 
+        for key in W_lookup)
 
 # Mid floors, added U constrint to turn this equation into a quadratic as well 
 mid_sum = 0
@@ -510,7 +557,7 @@ for e in range(p):
         Mu = sum(cap(d) for d in dests)
         u = {c: model.addVar(lb=0, ub=Mu) for c in h_pair_lookup}
         for c in h_pair_lookup:
-            model.addConstr(u[c] <= m * vars_list[col_h(e, *c)])   # off unless route c is active
+            model.addConstr(u[c] <= Mu * vars_list[col_h(e, *c)])   # off unless route c is active
         model.addConstr(quicksum(u.values()) == Fa)                   # copies add up to Fa
 
         # H*Fa, linear (WAIT_FACTOR applied, same as H_expr)
@@ -529,12 +576,25 @@ print(f"Initalizing took {init_time:.2f} seconds")
 t_opt_start = time.perf_counter() 
 t = model.addVar(name="t", vtype=GRB.CONTINUOUS, lb=-GRB.INFINITY)
 model.addConstr(t >= obj_expr)
-model.Params.OutputFlag = 1
 model.Params.NonConvex = 2 
 model.setObjective(t, GRB.MINIMIZE)
 
-model.setParam('Method', 6) 
-model.setParam('PDHGGPU', 1)   # GPU Acceleration. Set to 0 to use CPU only; 1 to use GPU.
+model.setParam('Method', METHOD) 
+model.setParam('PDHGGPU', 1)   # GPU Acceleration
+
+
+#model tuning 
+#================
+# model.Params.TuneTimeLimit = 600
+# model.Params.TuneTrials = 1
+# model.Params.TuneResults = 1
+# model.tune()
+
+# if model.TuneResultCount > 0:
+#     model.getTuneResult(0)          # load the best parameter set into the model
+#     model.write("best_params.prm")  # save it
+# print("Tune results found:", model.TuneResultCount)
+# model.getTuneResult(0)
 
 model.optimize()
 
@@ -823,7 +883,6 @@ def log_run(record):
         print(f"Could not write run log: {err}")
 
 #PC VERISON
-PC=True
 if model.Status == GRB.OPTIMAL and PC==True:
     output(x_opt)
     cost_breakdown(x_opt, model)
@@ -837,10 +896,86 @@ if model.Status == GRB.OPTIMAL and PC==True:
         "init_time": round(init_time, 4),
         "opt_time": round(opt_time, 4),
         "status": status,
-        "mip_gap": model.Params.MIPGap,
-        "objective_function": str(model.getObjective()),
-        "objective": model.ObjVal if model.Status == GRB.OPTIMAL else None,
+        "method": model.Params.Method,
+        "pdhg_gpu": model.Params.PDHGGPU,
+        "mip_gap_setting": model.Params.MIPGap,
+        "mip_gap_achieved": model.MIPGap if model.SolCount > 0 else None,
+        "objective": model.ObjVal if model.SolCount > 0 else None,
     })
 #endregion
+
+
+
+#region CLUSTER VERSION
+if PC==False:
+    RUN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs")
+    os.makedirs(RUN_DIR, exist_ok=True)
+
+    def save_run(tag):
+        """Save settings, demand matrix, and every variable value for this run."""
+        run_id = f"{tag}_s{s}_p{p}_{int(time.time())}_{os.getpid()}"   # unique even with parallel jobs
+
+        record = {
+            "run_id": run_id,
+            "solver": "gurobi",
+            "status": status,
+            "m": m,
+            "BOUND": BOUND,
+            "elevators": p,
+            "floors": s,
+            "people": int(total_people),
+            "capacity": CAPASITY_ELEVATOR,
+            "n_max": int(n_max),
+            "wait_factor": WAIT_FACTOR,
+            "mid_constant": MID_CONSTANT,
+            "init_time": round(init_time, 4),
+            "opt_time": round(opt_time, 4),
+            "method": model.Params.Method,
+            "pdhg_gpu": model.Params.PDHGGPU,
+            "objective": model.ObjVal if model.SolCount > 0 else None,
+            "mip_gap": model.MIPGap if model.SolCount > 0 else None,
+            "n_vars": model.NumVars,
+            "n_constrs": model.NumConstrs,
+            "E": E.tolist(),
+        }
+
+        if model.SolCount > 0:
+            all_vars = model.getVars()          # includes the u copies and t, not just vars_list
+            record["variables"] = {v.VarName: v.X for v in all_vars}
+
+            # grouped by block, in the same order as idx, for easy reloading
+            x_opt = np.array([v.X for v in vars_list])
+            blocks = {name: x_opt[a:b] for name, (a, b) in idx.items()}
+            np.savez_compressed(os.path.join(RUN_DIR, run_id + ".npz"),
+                                E=E, x_opt=x_opt, **blocks)
+
+        with open(os.path.join(RUN_DIR, run_id + ".json"), "w") as f:
+            json.dump(record, f, indent=2)
+        return run_id
+
+    # the timing log still gets every run, whatever the outcome
+    log_run({
+        "solver": "gurobi",
+        "m": m,
+        "elevators": p,
+        "floors": s,
+        "people": int(total_people),
+        "capacity": CAPASITY_ELEVATOR,
+        "init_time": round(init_time, 4),
+        "opt_time": round(opt_time, 4),
+        "status": status,
+        "method": model.Params.Method,
+        "pdhg_gpu": model.Params.PDHGGPU,
+        "mip_gap_setting": model.Params.MIPGap,
+        "mip_gap_achieved": model.MIPGap if model.SolCount > 0 else None,
+        "objective": model.ObjVal if model.SolCount > 0 else None,
+    })
+
+    if model.SolCount > 0:                       # optimal, or a time-limit run that found a solution
+        run_id = save_run(status)
+        print(f"Saved run to runs/{run_id}.json")
+
+#endregion
+
 
 
